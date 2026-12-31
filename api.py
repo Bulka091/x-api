@@ -56,14 +56,22 @@ def add_admin(admin: AdminAdd):
 
 
 # DELETE — удалить админа
+OWNER_ID = "9154946037"  # ID главного владельца
+
 @app.delete("/admins/{admin_id}")
-def delete_admin(admin_id: str):
+def delete_admin(admin_id: str, by: str = None):
+    # 🔒 Защита: нельзя удалить владельца
+    if admin_id == OWNER_ID:
+        raise HTTPException(status_code=403, detail="Владелец не может быть удалён!")
+    
+    # 🔒 Защита: нельзя удалить самого себя
+    if by and admin_id == by:
+        raise HTTPException(status_code=403, detail="Вы не можете удалить сами себя!")
+    
     admins = load_admins()
     admin = next((a for a in admins if a['id'] == admin_id), None)
     if not admin:
         raise HTTPException(status_code=404, detail="Не найден")
-    if admin['role'] == 'Владелец':
-        raise HTTPException(status_code=403, detail="Нельзя удалить владельца")
     admins = [a for a in admins if a['id'] != admin_id]
     save_admins(admins)
     return {"success": True, "removed": admin}
