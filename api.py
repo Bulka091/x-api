@@ -1,0 +1,75 @@
+from fastapi import FastAPI, HTTPException
+from fastapi.middleware.cors import CORSMiddleware
+from pydantic import BaseModel
+import json
+import os
+
+app = FastAPI(title="X VPN Admin API")
+
+# Разрешаем запросы с Netlify и локально
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+ADMINS_FILE = "admins.json"
+
+
+def load_admins():
+    if os.path.exists(ADMINS_FILE):
+        try:
+            with open(ADMINS_FILE, 'r', encoding='utf-8') as f:
+                data = json.load(f)
+                return data.get('admins', [])
+        except:
+            pass
+    return []
+
+
+def save_admins(admins):
+    with open(ADMINS_FILE, 'w', encoding='utf-8') as f:
+        json.dump({"admins": admins}, f, ensure_ascii=False, indent=2)
+
+
+# GET — получить список админов
+@app.get("/admins")
+def get_admins():
+    return {"admins": load_admins()}
+
+
+# POST — добавить админа
+class AdminAdd(BaseModel):
+    id: str
+    name: str
+
+
+@app.post("/admins")
+def add_admin(admin: AdminAdd):
+    admins = load_admins()
+    if any(a['id'] == admin.id for a in admins):
+        raise HTTPException(status_code=400, detail="Уже существует")
+    admins.append({"id": admin.id, "name": admin.name, "role": "Админ"})
+    save_admins(admins)
+    return {"success": True, "admin": {"id": admin.id, "name": admin.name, "role": "Админ"}}
+
+
+# DELETE — удалить админа
+@app.delete("/admins/{admin_id}")
+def delete_admin(admin_id: str):
+    admins = load_admins()
+    admin = next((a for a in admins if a['id'] == admin_id), None)
+    if not admin:
+        raise HTTPException(status_code=404, detail="Не найден")
+    if admin['role'] == 'Владелец':
+        raise HTTPException(status_code=403, detail="Нельзя удалить владельца")
+    admins = [a for a in admins if a['id'] != admin_id]
+    save_admins(admins)
+    return {"success": True, "removed": admin}
+
+
+# Health check
+@app.get("/")
+def root():
+    return {"status": "ok", "service": "X VPN Admin API"}
