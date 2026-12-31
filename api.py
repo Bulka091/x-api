@@ -76,7 +76,6 @@ def delete_admin(admin_id: str, by: str = None):
 # ========== ПОЛЬЗОВАТЕЛИ БОТА ==========
 
 def load_users() -> list:
-    """Загружает список пользователей бота"""
     if os.path.exists(USERS_FILE):
         try:
             with open(USERS_FILE, 'r', encoding='utf-8') as f:
@@ -88,30 +87,39 @@ def load_users() -> list:
 
 
 def save_users(users: list):
-    """Сохраняет список пользователей"""
     with open(USERS_FILE, 'w', encoding='utf-8') as f:
         json.dump({"users": users}, f, ensure_ascii=False, indent=2)
 
 
 class UserAdd(BaseModel):
     id: str
+    name: str = ""  # ← Добавили поле name
 
 
 @app.get("/users")
 def get_users():
-    """Возвращает список всех пользователей бота"""
     return {"users": load_users()}
 
 
 @app.post("/users")
 def add_user(user: UserAdd):
-    """Добавляет пользователя в список (вызывается ботом при /start)"""
+    """Добавляет/обновляет пользователя. Если имя не пустое — обновляет."""
     users = load_users()
-    if any(u['id'] == user.id for u in users):
-        return {"success": True, "message": "Уже в списке"}
-    users.append({"id": user.id})
+    
+    # Ищем существующего пользователя
+    existing = next((u for u in users if u['id'] == user.id), None)
+    
+    if existing:
+        # Обновляем имя, если оно передано и не пустое
+        if user.name:
+            existing['name'] = user.name
+            save_users(users)
+        return {"success": True, "message": "Обновлён"}
+    
+    # Добавляем нового
+    users.append({"id": user.id, "name": user.name or ""})
     save_users(users)
-    return {"success": True, "user": {"id": user.id}}
+    return {"success": True, "user": {"id": user.id, "name": user.name}}
 
 
 @app.get("/")
