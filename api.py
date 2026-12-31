@@ -1,7 +1,7 @@
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
-import json
+import httpx
 import os
 
 app = FastAPI(title="X VPN Admin API")
@@ -13,31 +13,61 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-ADMINS_FILE = "admins.json"
-USERS_FILE = "users.json"
+# ⚠️ ЗАМЕНИ НА СВОИ ДАННЫЕ С JSONBIN.IO
+BIN_ID = "ТВОЙ_BIN_ID"
+API_KEY = "ТВОЙ_MASTER_KEY"
+BIN_URL = f"https://api.jsonbin.io/v3/b/{BIN_ID}"
+
+HEADERS = {
+    "X-Master-Key": API_KEY,
+    "Content-Type": "application/json"
+}
+
+# Кэш данных в памяти (для скорости)
+_data_cache = None
+
+
+async def load_data() -> dict:
+    """Загружает данные с JSONBin.io"""
+    global _data_cache
+    try:
+        async with httpx.AsyncClient() as client:
+            response = await client.get(f"{BIN_URL}/latest", headers=HEADERS, timeout=10.0)
+            response.raise_for_status()
+            data = response.json().get('record', {})
+            _data_cache = data
+            return data
+    except Exception as e:
+        print(f"❌ Ошибка загрузки с JSONBin: {e}")
+        # Возвращаем кэш или дефолт
+        if _data_cache:
+            return _data_cache
+        return {
+            "admins": [{"id": "9154946037", "name": "Владелец", "role": "Владелец"}],
+            "users": []
+        }
+
+
+async def save_data(data: dict):
+    """Сохраняет данные на JSONBin.io"""
+    global _data_cache
+    _data_cache = data
+    try:
+        async with httpx.AsyncClient() as client:
+            response = await client.put(BIN_URL, json=data, headers=HEADERS, timeout=10.0)
+            response.raise_for_status()
+            return True
+    except Exception as e:
+        print(f"❌ Ошибка сохранения на JSONBin: {e}")
+        return False
 
 
 # ========== АДМИНЫ ==========
 
-def load_admins():
-    if os.path.exists(ADMINS_FILE):
-        try:
-            with open(ADMINS_FILE, 'r', encoding='utf-8') as f:
-                data = json.load(f)
-                return data.get('admins', [])
-        except:
-            pass
-    return []
-
-
-def save_admins(admins):
-    with open(ADMINS_FILE, 'w', encoding='utf-8') as f:
-        json.dump({"admins": admins}, f, ensure_ascii=False, indent=2)
-
-
 @app.get("/admins")
-def get_admins():
-    return {"admins": load_admins()}
+async def get_admins():
+    data = await load_data()
+    return {"admins": data.get("admins", [])}
 
 
 class AdminAdd(BaseModel):
@@ -46,82 +76,76 @@ class AdminAdd(BaseModel):
 
 
 @app.post("/admins")
-def add_admin(admin: AdminAdd):
-    admins = load_admins()
+async def add_admin(admin: AdminAdd):
+    data = await load_data()
+    admins = data.get("admins", [])
+    
     if any(a['id'] == admin.id for a in admins):
         raise HTTPException(status_code=400, detail="Уже существует")
+    
     admins.append({"id": admin.id, "name": admin.name, "role": "Админ"})
-    save_admins(admins)
+    data["admins"] = admins
+    
+    await save_data(data)
     return {"success": True, "admin": {"id": admin.id, "name": admin.name, "role": "Админ"}}
 
 
 OWNER_ID = "9154946037"
 
 @app.delete("/admins/{admin_id}")
-def delete_admin(admin_id: str, by: str = None):
+async def delete_admin(admin_id: str, by: str = None):
     if admin_id == OWNER_ID:
         raise HTTPException(status_code=403, detail="Владелец не может быть удалён!")
     if by and admin_id == by:
         raise HTTPException(status_code=403, detail="Вы не можете удалить сами себя!")
     
-    admins = load_admins()
+    data = await load_data()
+    admins = data.get("admins", [])
+    
     admin = next((a for a in admins if a['id'] == admin_id), None)
     if not admin:
         raise HTTPException(status_code=404, detail="Не найден")
+    
     admins = [a for a in admins if a['id'] != admin_id]
-    save_admins(admins)
+    data["admins"] = admins
+    
+    await save_data(data)
     return {"success": True, "removed": admin}
 
 
-# ========== ПОЛЬЗОВАТЕЛИ БОТА ==========
-
-def load_users() -> list:
-    if os.path.exists(USERS_FILE):
-        try:
-            with open(USERS_FILE, 'r', encoding='utf-8') as f:
-                data = json.load(f)
-                return data.get('users', [])
-        except:
-            pass
-    return []
-
-
-def save_users(users: list):
-    with open(USERS_FILE, 'w', encoding='utf-8') as f:
-        json.dump({"users": users}, f, ensure_ascii=False, indent=2)
-
+# ========== ПОЛЬЗОВАТЕЛИ ==========
 
 class UserAdd(BaseModel):
     id: str
-    name: str = ""  # ← Добавили поле name
+    name: str = ""
 
 
 @app.get("/users")
-def get_users():
-    return {"users": load_users()}
+async def get_users():
+    data = await load_data()
+    return {"users": data.get("users", [])}
 
 
 @app.post("/users")
-def add_user(user: UserAdd):
-    """Добавляет/обновляет пользователя. Если имя не пустое — обновляет."""
-    users = load_users()
+async def add_user(user: UserAdd):
+    data = await load_data()
+    users = data.get("users", [])
     
-    # Ищем существующего пользователя
     existing = next((u for u in users if u['id'] == user.id), None)
     
     if existing:
-        # Обновляем имя, если оно передано и не пустое
         if user.name:
             existing['name'] = user.name
-            save_users(users)
+            await save_data(data)
         return {"success": True, "message": "Обновлён"}
     
-    # Добавляем нового
     users.append({"id": user.id, "name": user.name or ""})
-    save_users(users)
+    data["users"] = users
+    
+    await save_data(data)
     return {"success": True, "user": {"id": user.id, "name": user.name}}
 
 
 @app.get("/")
 def root():
-    return {"status": "ok", "service": "X VPN Admin API"}
+    return {"status": "ok", "service": "X VPN Admin API (JSONBin)"}
