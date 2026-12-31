@@ -6,7 +6,6 @@ import os
 
 app = FastAPI(title="X VPN Admin API")
 
-# Разрешаем запросы с Netlify и локально
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -15,7 +14,10 @@ app.add_middleware(
 )
 
 ADMINS_FILE = "admins.json"
+USERS_FILE = "users.json"
 
+
+# ========== АДМИНЫ ==========
 
 def load_admins():
     if os.path.exists(ADMINS_FILE):
@@ -33,13 +35,11 @@ def save_admins(admins):
         json.dump({"admins": admins}, f, ensure_ascii=False, indent=2)
 
 
-# GET — получить список админов
 @app.get("/admins")
 def get_admins():
     return {"admins": load_admins()}
 
 
-# POST — добавить админа
 class AdminAdd(BaseModel):
     id: str
     name: str
@@ -55,16 +55,12 @@ def add_admin(admin: AdminAdd):
     return {"success": True, "admin": {"id": admin.id, "name": admin.name, "role": "Админ"}}
 
 
-# DELETE — удалить админа
-OWNER_ID = "9154946037"  # ID главного владельца
+OWNER_ID = "9154946037"
 
 @app.delete("/admins/{admin_id}")
 def delete_admin(admin_id: str, by: str = None):
-    # 🔒 Защита: нельзя удалить владельца
     if admin_id == OWNER_ID:
         raise HTTPException(status_code=403, detail="Владелец не может быть удалён!")
-    
-    # 🔒 Защита: нельзя удалить самого себя
     if by and admin_id == by:
         raise HTTPException(status_code=403, detail="Вы не можете удалить сами себя!")
     
@@ -77,7 +73,47 @@ def delete_admin(admin_id: str, by: str = None):
     return {"success": True, "removed": admin}
 
 
-# Health check
+# ========== ПОЛЬЗОВАТЕЛИ БОТА ==========
+
+def load_users() -> list:
+    """Загружает список пользователей бота"""
+    if os.path.exists(USERS_FILE):
+        try:
+            with open(USERS_FILE, 'r', encoding='utf-8') as f:
+                data = json.load(f)
+                return data.get('users', [])
+        except:
+            pass
+    return []
+
+
+def save_users(users: list):
+    """Сохраняет список пользователей"""
+    with open(USERS_FILE, 'w', encoding='utf-8') as f:
+        json.dump({"users": users}, f, ensure_ascii=False, indent=2)
+
+
+class UserAdd(BaseModel):
+    id: str
+
+
+@app.get("/users")
+def get_users():
+    """Возвращает список всех пользователей бота"""
+    return {"users": load_users()}
+
+
+@app.post("/users")
+def add_user(user: UserAdd):
+    """Добавляет пользователя в список (вызывается ботом при /start)"""
+    users = load_users()
+    if any(u['id'] == user.id for u in users):
+        return {"success": True, "message": "Уже в списке"}
+    users.append({"id": user.id})
+    save_users(users)
+    return {"success": True, "user": {"id": user.id}}
+
+
 @app.get("/")
 def root():
     return {"status": "ok", "service": "X VPN Admin API"}
