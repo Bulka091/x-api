@@ -14,8 +14,8 @@ app.add_middleware(
 )
 
 # ⚠️ ЗАМЕНИ НА СВОИ ДАННЫЕ С JSONBIN.IO
-BIN_ID = "ТВОЙ_BIN_ID"
-API_KEY = "ТВОЙ_MASTER_KEY"
+BIN_ID = "6b35dbd427a63f3294e4bded"
+API_KEY = "$2a$10$0a3Y3cgPijEQJPiyIydIweRhHVC7uphfvSGOQNZ7XmvWHikXEvY5e"
 BIN_URL = f"https://api.jsonbin.io/v3/b/{BIN_ID}"
 
 HEADERS = {
