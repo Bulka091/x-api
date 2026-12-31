@@ -14,8 +14,8 @@ app.add_middleware(
 )
 
 # ⚠️ ЗАМЕНИ НА СВОИ ДАННЫЕ С JSONBIN.IO
-BIN_ID = "6b35dbd427a63f3294e4bded"
-API_KEY = "$2a$10$0a3Y3cgPijEQJPiyIydIweRhHVC7uphfvSGOQNZ7XmvWHikXEvY5e"
+BIN_ID = "ТВОЙ_BIN_ID"
+API_KEY = "ТВОЙ_MASTER_KEY"
 BIN_URL = f"https://api.jsonbin.io/v3/b/{BIN_ID}"
 
 HEADERS = {
@@ -23,12 +23,10 @@ HEADERS = {
     "Content-Type": "application/json"
 }
 
-# Кэш данных в памяти (для скорости)
 _data_cache = None
 
 
 async def load_data() -> dict:
-    """Загружает данные с JSONBin.io"""
     global _data_cache
     try:
         async with httpx.AsyncClient() as client:
@@ -39,17 +37,16 @@ async def load_data() -> dict:
             return data
     except Exception as e:
         print(f"❌ Ошибка загрузки с JSONBin: {e}")
-        # Возвращаем кэш или дефолт
         if _data_cache:
             return _data_cache
         return {
             "admins": [{"id": "9154946037", "name": "Владелец", "role": "Владелец"}],
-            "users": []
+            "users": [],
+            "promocodes": []
         }
 
 
 async def save_data(data: dict):
-    """Сохраняет данные на JSONBin.io"""
     global _data_cache
     _data_cache = data
     try:
@@ -144,6 +141,115 @@ async def add_user(user: UserAdd):
     
     await save_data(data)
     return {"success": True, "user": {"id": user.id, "name": user.name}}
+
+
+# ========== ПРОМОКОДЫ ==========
+
+@app.get("/promocodes")
+async def get_promocodes():
+    data = await load_data()
+    return {"promocodes": data.get("promocodes", [])}
+
+
+class PromoCodeCreate(BaseModel):
+    code: str
+    discount: float
+    type: str = "percent"  # "percent" или "fixed"
+    max_uses: int = 0  # 0 = безлимит
+    description: str = ""
+
+
+@app.post("/promocodes")
+async def create_promocode(promo: PromoCodeCreate):
+    data = await load_data()
+    promocodes = data.get("promocodes", [])
+    
+    # Проверяем уникальность кода
+    code_upper = promo.code.upper()
+    if any(p['code'].upper() == code_upper for p in promocodes):
+        raise HTTPException(status_code=400, detail="Промокод уже существует")
+    
+    # Валидация
+    if promo.type not in ["percent", "fixed"]:
+        raise HTTPException(status_code=400, detail="Тип должен быть 'percent' или 'fixed'")
+    
+    if promo.type == "percent" and (promo.discount < 0 or promo.discount > 100):
+        raise HTTPException(status_code=400, detail="Процент скидки должен быть от 0 до 100")
+    
+    if promo.type == "fixed" and promo.discount < 0:
+        raise HTTPException(status_code=400, detail="Скидка не может быть отрицательной")
+    
+    new_promo = {
+        "code": code_upper,
+        "discount": promo.discount,
+        "type": promo.type,
+        "max_uses": promo.max_uses,
+        "uses": 0,
+        "active": True,
+        "description": promo.description
+    }
+    
+    promocodes.append(new_promo)
+    data["promocodes"] = promocodes
+    
+    await save_data(data)
+    return {"success": True, "promocode": new_promo}
+
+
+class PromoCodeUpdate(BaseModel):
+    discount: float = None
+    type: str = None
+    max_uses: int = None
+    active: bool = None
+    description: str = None
+
+
+@app.put("/promocodes/{code}")
+async def update_promocode(code: str, update: PromoCodeUpdate):
+    data = await load_data()
+    promocodes = data.get("promocodes", [])
+    
+    code_upper = code.upper()
+    promo = next((p for p in promocodes if p['code'].upper() == code_upper), None)
+    
+    if not promo:
+        raise HTTPException(status_code=404, detail="Промокод не найден")
+    
+    if update.discount is not None:
+        promo['discount'] = update.discount
+    if update.type is not None:
+        if update.type not in ["percent", "fixed"]:
+            raise HTTPException(status_code=400, detail="Тип должен быть 'percent' или 'fixed'")
+        promo['type'] = update.type
+    if update.max_uses is not None:
+        promo['max_uses'] = update.max_uses
+    if update.active is not None:
+        promo['active'] = update.active
+    if update.description is not None:
+        promo['description'] = update.description
+    
+    data["promocodes"] = promocodes
+    await save_data(data)
+    
+    return {"success": True, "promocode": promo}
+
+
+@app.delete("/promocodes/{code}")
+async def delete_promocode(code: str):
+    data = await load_data()
+    promocodes = data.get("promocodes", [])
+    
+    code_upper = code.upper()
+    promo = next((p for p in promocodes if p['code'].upper() == code_upper), None)
+    
+    if not promo:
+        raise HTTPException(status_code=404, detail="Промокод не найден")
+    
+    promocodes = [p for p in promocodes if p['code'].upper() != code_upper]
+    data["promocodes"] = promocodes
+    
+    await save_data(data)
+    return {"success": True, "removed": promo}
 
 
 @app.get("/")
