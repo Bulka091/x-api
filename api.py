@@ -1,11 +1,18 @@
+import os
+from typing import Optional
+
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
-import httpx
-import os
+from supabase import create_client, Client
 
-app = FastAPI(title="X VPN Admin API")
+SUPABASE_URL = os.environ["SUPABASE_URL"]
+SUPABASE_KEY = os.environ["SUPABASE_SERVICE_KEY"]
+supabase: Client = create_client(SUPABASE_URL, SUPABASE_KEY)
 
+OWNER_ID = "9154946037"
+
+app = FastAPI(title="X VPN API")
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -13,245 +20,161 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-# ⚠️ ЗАМЕНИ НА СВОИ ДАННЫЕ С JSONBIN.IO
-BIN_ID = "ТВОЙ_BIN_ID"
-API_KEY = "ТВОЙ_MASTER_KEY"
-BIN_URL = f"https://api.jsonbin.io/v3/b/{BIN_ID}"
 
-HEADERS = {
-    "X-Master-Key": API_KEY,
-    "Content-Type": "application/json"
-}
-
-_data_cache = None
-
-
-async def load_data() -> dict:
-    global _data_cache
-    try:
-        async with httpx.AsyncClient() as client:
-            response = await client.get(f"{BIN_URL}/latest", headers=HEADERS, timeout=10.0)
-            response.raise_for_status()
-            data = response.json().get('record', {})
-            _data_cache = data
-            return data
-    except Exception as e:
-        print(f"❌ Ошибка загрузки с JSONBin: {e}")
-        if _data_cache:
-            return _data_cache
-        return {
-            "admins": [{"id": "9154946037", "name": "Владелец", "role": "Владелец"}],
-            "users": [],
-            "promocodes": []
-        }
-
-
-async def save_data(data: dict):
-    global _data_cache
-    _data_cache = data
-    try:
-        async with httpx.AsyncClient() as client:
-            response = await client.put(BIN_URL, json=data, headers=HEADERS, timeout=10.0)
-            response.raise_for_status()
-            return True
-    except Exception as e:
-        print(f"❌ Ошибка сохранения на JSONBin: {e}")
-        return False
-
-
-# ========== АДМИНЫ ==========
-
-@app.get("/admins")
-async def get_admins():
-    data = await load_data()
-    return {"admins": data.get("admins", [])}
-
-
-class AdminAdd(BaseModel):
-    id: str
-    name: str
-
-
-@app.post("/admins")
-async def add_admin(admin: AdminAdd):
-    data = await load_data()
-    admins = data.get("admins", [])
-    
-    if any(a['id'] == admin.id for a in admins):
-        raise HTTPException(status_code=400, detail="Уже существует")
-    
-    admins.append({"id": admin.id, "name": admin.name, "role": "Админ"})
-    data["admins"] = admins
-    
-    await save_data(data)
-    return {"success": True, "admin": {"id": admin.id, "name": admin.name, "role": "Админ"}}
-
-
-OWNER_ID = "9154946037"
-
-@app.delete("/admins/{admin_id}")
-async def delete_admin(admin_id: str, by: str = None):
-    if admin_id == OWNER_ID:
-        raise HTTPException(status_code=403, detail="Владелец не может быть удалён!")
-    if by and admin_id == by:
-        raise HTTPException(status_code=403, detail="Вы не можете удалить сами себя!")
-    
-    data = await load_data()
-    admins = data.get("admins", [])
-    
-    admin = next((a for a in admins if a['id'] == admin_id), None)
-    if not admin:
-        raise HTTPException(status_code=404, detail="Не найден")
-    
-    admins = [a for a in admins if a['id'] != admin_id]
-    data["admins"] = admins
-    
-    await save_data(data)
-    return {"success": True, "removed": admin}
-
-
-# ========== ПОЛЬЗОВАТЕЛИ ==========
-
-class UserAdd(BaseModel):
+# ---------- Модели ----------
+class AdminIn(BaseModel):
     id: str
     name: str = ""
 
-
-@app.get("/users")
-async def get_users():
-    data = await load_data()
-    return {"users": data.get("users", [])}
-
-
-@app.post("/users")
-async def add_user(user: UserAdd):
-    data = await load_data()
-    users = data.get("users", [])
-    
-    existing = next((u for u in users if u['id'] == user.id), None)
-    
-    if existing:
-        if user.name:
-            existing['name'] = user.name
-            await save_data(data)
-        return {"success": True, "message": "Обновлён"}
-    
-    users.append({"id": user.id, "name": user.name or ""})
-    data["users"] = users
-    
-    await save_data(data)
-    return {"success": True, "user": {"id": user.id, "name": user.name}}
-
-
-# ========== ПРОМОКОДЫ ==========
-
-@app.get("/promocodes")
-async def get_promocodes():
-    data = await load_data()
-    return {"promocodes": data.get("promocodes", [])}
-
-
-class PromoCodeCreate(BaseModel):
+class PromocodeIn(BaseModel):
     code: str
-    discount: float
-    type: str = "percent"  # "percent" или "fixed"
-    max_uses: int = 0  # 0 = безлимит
+    discount: int = 0
+    type: str = "fixed"
+    max_uses: int = 0
     description: str = ""
 
+class PromocodeUpdate(BaseModel):
+    discount: Optional[int] = None
+    max_uses: Optional[int] = None
+    description: Optional[str] = None
+    active: Optional[bool] = None
+
+class UserIn(BaseModel):
+    id: str
+    name: str = ""
+    username: Optional[str] = None
+    referrer_id: Optional[str] = None
+
+class TopupIn(BaseModel):
+    amount: int
+    method: str = "СБП"
+
+class ActivateIn(BaseModel):
+    user_id: str
+
+
+# ---------- Пользователи ----------
+@app.get("/users")
+def list_users():
+    rows = supabase.table("users").select("*").order("created_at").execute().data
+    return {"users": rows}
+
+@app.post("/users")
+def create_user(u: UserIn):
+    existing = supabase.table("users").select("*").eq("id", u.id).execute().data
+    if existing:
+        return {"user": existing[0], "created": False}
+    row = {"id": u.id, "name": u.name, "username": u.username, "balance": 0}
+    if u.referrer_id:
+        row["referrer_id"] = u.referrer_id
+    data = supabase.table("users").insert(row).execute().data
+    return {"user": data[0], "created": True}
+
+@app.get("/users/{user_id}")
+def get_user(user_id: str):
+    rows = supabase.table("users").select("*").eq("id", user_id).execute().data
+    if not rows:
+        raise HTTPException(404, "Пользователь не найден")
+    return {"user": rows[0]}
+
+@app.post("/users/{user_id}/topup")
+def topup(user_id: str, t: TopupIn):
+    if t.amount < 10:
+        raise HTTPException(400, "Минимальная сумма 10 ₽")
+    user = supabase.table("users").select("*").eq("id", user_id).execute().data
+    if not user:
+        raise HTTPException(404, "Пользователь не найден")
+    new_balance = user[0]["balance"] + t.amount
+    supabase.table("users").update({"balance": new_balance}).eq("id", user_id).execute()
+    supabase.table("payments").insert({"user_id": user_id, "amount": t.amount, "method": t.method}).execute()
+    return {"balance": new_balance}
+
+
+# ---------- Администраторы ----------
+@app.get("/admins")
+def list_admins():
+    rows = supabase.table("admins").select("*").order("created_at").execute().data
+    return {"admins": rows}
+
+@app.post("/admins")
+def add_admin(a: AdminIn):
+    existing = supabase.table("admins").select("id").eq("id", a.id).execute().data
+    if existing:
+        raise HTTPException(409, "Администратор уже существует")
+    data = supabase.table("admins").insert({"id": a.id, "name": a.name, "role": "Админ"}).execute().data
+    return {"admin": data[0]}
+
+@app.delete("/admins/{admin_id}")
+def delete_admin(admin_id: str, by: str = ""):
+    if admin_id == OWNER_ID:
+        raise HTTPException(403, "Владелец не может быть удалён")
+    if by and admin_id == by:
+        raise HTTPException(403, "Нельзя удалить самого себя")
+    res = supabase.table("admins").delete().eq("id", admin_id).execute()
+    if not res.data:
+        raise HTTPException(404, "Администратор не найден")
+    return {"ok": True}
+
+
+# ---------- Промокоды ----------
+@app.get("/promocodes")
+def list_promocodes():
+    rows = supabase.table("promocodes").select("*").order("created_at").execute().data
+    return {"promocodes": rows}
 
 @app.post("/promocodes")
-async def create_promocode(promo: PromoCodeCreate):
-    data = await load_data()
-    promocodes = data.get("promocodes", [])
-    
-    # Проверяем уникальность кода
-    code_upper = promo.code.upper()
-    if any(p['code'].upper() == code_upper for p in promocodes):
-        raise HTTPException(status_code=400, detail="Промокод уже существует")
-    
-    # Валидация
-    if promo.type not in ["percent", "fixed"]:
-        raise HTTPException(status_code=400, detail="Тип должен быть 'percent' или 'fixed'")
-    
-    if promo.type == "percent" and (promo.discount < 0 or promo.discount > 100):
-        raise HTTPException(status_code=400, detail="Процент скидки должен быть от 0 до 100")
-    
-    if promo.type == "fixed" and promo.discount < 0:
-        raise HTTPException(status_code=400, detail="Скидка не может быть отрицательной")
-    
-    new_promo = {
-        "code": code_upper,
-        "discount": promo.discount,
-        "type": promo.type,
-        "max_uses": promo.max_uses,
-        "uses": 0,
-        "active": True,
-        "description": promo.description
-    }
-    
-    promocodes.append(new_promo)
-    data["promocodes"] = promocodes
-    
-    await save_data(data)
-    return {"success": True, "promocode": new_promo}
-
-
-class PromoCodeUpdate(BaseModel):
-    discount: float = None
-    type: str = None
-    max_uses: int = None
-    active: bool = None
-    description: str = None
-
+def create_promocode(p: PromocodeIn):
+    code = p.code.strip().upper()
+    if not code:
+        raise HTTPException(400, "Укажите код")
+    existing = supabase.table("promocodes").select("code").eq("code", code).execute().data
+    if existing:
+        raise HTTPException(409, "Промокод уже существует")
+    data = supabase.table("promocodes").insert({
+        "code": code, "discount": p.discount, "type": p.type,
+        "max_uses": p.max_uses, "description": p.description
+    }).execute().data
+    return {"promocode": data[0]}
 
 @app.put("/promocodes/{code}")
-async def update_promocode(code: str, update: PromoCodeUpdate):
-    data = await load_data()
-    promocodes = data.get("promocodes", [])
-    
-    code_upper = code.upper()
-    promo = next((p for p in promocodes if p['code'].upper() == code_upper), None)
-    
-    if not promo:
-        raise HTTPException(status_code=404, detail="Промокод не найден")
-    
-    if update.discount is not None:
-        promo['discount'] = update.discount
-    if update.type is not None:
-        if update.type not in ["percent", "fixed"]:
-            raise HTTPException(status_code=400, detail="Тип должен быть 'percent' или 'fixed'")
-        promo['type'] = update.type
-    if update.max_uses is not None:
-        promo['max_uses'] = update.max_uses
-    if update.active is not None:
-        promo['active'] = update.active
-    if update.description is not None:
-        promo['description'] = update.description
-    
-    data["promocodes"] = promocodes
-    await save_data(data)
-    
-    return {"success": True, "promocode": promo}
-
+def update_promocode(code: str, p: PromocodeUpdate):
+    payload = p.model_dump(exclude_none=True)
+    if not payload:
+        raise HTTPException(400, "Нет данных для обновления")
+    data = supabase.table("promocodes").update(payload).eq("code", code.upper()).execute().data
+    if not data:
+        raise HTTPException(404, "Промокод не найден")
+    return {"promocode": data[0]}
 
 @app.delete("/promocodes/{code}")
-async def delete_promocode(code: str):
-    data = await load_data()
-    promocodes = data.get("promocodes", [])
-    
-    code_upper = code.upper()
-    promo = next((p for p in promocodes if p['code'].upper() == code_upper), None)
-    
-    if not promo:
-        raise HTTPException(status_code=404, detail="Промокод не найден")
-    
-    promocodes = [p for p in promocodes if p['code'].upper() != code_upper]
-    data["promocodes"] = promocodes
-    
-    await save_data(data)
-    return {"success": True, "removed": promo}
+def delete_promocode(code: str):
+    res = supabase.table("promocodes").delete().eq("code", code.upper()).execute()
+    if not res.data:
+        raise HTTPException(404, "Промокод не найден")
+    return {"ok": True}
+
+@app.post("/promocodes/{code}/activate")
+def activate_promocode(code: str, a: ActivateIn):
+    code = code.upper()
+    promo = supabase.table("promocodes").select("*").eq("code", code).execute().data
+    if not promo or not promo[0]["active"]:
+        return {"status": "not-found"}
+    promo = promo[0]
+    used = supabase.table("promo_uses").select("id").eq("code", code).eq("user_id", a.user_id).execute().data
+    if used:
+        return {"status": "used"}
+    if promo["max_uses"] > 0 and promo["uses"] >= promo["max_uses"]:
+        return {"status": "limit"}
+    user = supabase.table("users").select("*").eq("id", a.user_id).execute().data
+    if not user:
+        return {"status": "not-found"}
+    new_balance = user[0]["balance"] + promo["discount"]
+    supabase.table("promo_uses").insert({"code": code, "user_id": a.user_id}).execute()
+    supabase.table("promocodes").update({"uses": promo["uses"] + 1}).eq("code", code).execute()
+    supabase.table("users").update({"balance": new_balance}).eq("id", a.user_id).execute()
+    return {"status": "success", "bonus": promo["discount"], "balance": new_balance}
 
 
-@app.get("/")
-def root():
-    return {"status": "ok", "service": "X VPN Admin API (JSONBin)"}
+@app.get("/health")
+def health():
+    return {"ok": True}
