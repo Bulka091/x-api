@@ -109,7 +109,35 @@ class ActivateIn(BaseModel):
 # ---------- Health ----------
 @app.get("/health")
 def health():
-    return {"ok": True, "url": SUPABASE_URL}
+    return {"ok": True, "url_len": len(SUPABASE_URL), "url_repr": repr(SUPABASE_URL)}
+
+@app.get("/debug")
+def debug():
+    """Временная диагностика — после починки удалим"""
+    import traceback
+    result = {
+        "url": repr(SUPABASE_URL),
+        "url_len": len(SUPABASE_URL),
+        "key_start": SUPABASE_KEY[:15] if SUPABASE_KEY else None,
+        "key_len": len(SUPABASE_KEY) if SUPABASE_KEY else 0,
+    }
+    # Пробуем реальный запрос к Supabase
+    try:
+        r = requests.get(
+            f"{SUPABASE_URL}/rest/v1/admins?select=*",
+            headers={
+                "apikey": SUPABASE_KEY,
+                "Authorization": f"Bearer {SUPABASE_KEY}",
+                "Content-Type": "application/json"
+            },
+            timeout=10
+        )
+        result["status"] = r.status_code
+        result["body"] = r.text[:300]
+    except Exception as e:
+        result["error"] = str(e)
+        result["trace"] = traceback.format_exc()[-500:]
+    return result
 
 
 # ---------- Пользователи ----------
